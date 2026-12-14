@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`WIKI_LLM_API=openai`.** Extraction, consolidation and synthesis calls can use the
+  OpenAI-compatible `/v1/chat/completions` API instead of Ollama's native `/api/generate` and
+  `/api/chat`. This lets the extraction model run on a dedicated llama-server, with Ollama's `/v1`
+  still usable. `WIKI_EXTRACT_ENDPOINT` names the server; embeddings stay on `OLLAMA_URL`.
+  - Extraction streams over SSE, so `WIKI_EXTRACT_TIMEOUT` still caps the silence between chunks.
+  - `num_ctx` is not sent, because the server owns its context size.
+  - Thinking off is sent as `reasoning_effort: "none"`.
+  - The default stays `ollama`, and an unknown value raises.
+
 ## [0.10.0] - 2026-11-06
 
 Typed, sourced links and facts per source (Aldeia-IT/aldeia-box#1486). Schema 0.5.0: run

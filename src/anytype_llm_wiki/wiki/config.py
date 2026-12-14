@@ -326,6 +326,23 @@ def extract_think() -> bool:
     return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
+LLM_APIS = ("ollama", "openai")
+
+
+def llm_api() -> str:
+    """Resolve WIKI_LLM_API — the wire protocol of extraction and synthesis calls.
+
+    ``ollama`` (default) uses Ollama's native ``/api/generate`` and ``/api/chat``.
+    ``openai`` uses ``/v1/chat/completions``, which llama-server and Ollama both
+    serve. An unknown value raises ``ValueError`` rather than falling back: the
+    native protocol sent to an OpenAI-only server fails as a misleading 404.
+    """
+    raw = (os.environ.get("WIKI_LLM_API") or "ollama").strip().lower()
+    if raw not in LLM_APIS:
+        raise ValueError(f"Unsupported WIKI_LLM_API={raw!r}. Supported: {list(LLM_APIS)}")
+    return raw
+
+
 def log_level() -> str:
     """Resolve WIKI_LOG_LEVEL from the environment at call time."""
     return os.environ.get("WIKI_LOG_LEVEL", DEFAULT_WIKI_LOG_LEVEL)

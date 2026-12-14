@@ -166,6 +166,94 @@ def _read_stream(resp: httpx.Response) -> tuple[str | None, str | None, str | No
     return None, None, "stream_error: stream ended before done"
 
 
+OPENAI_CHAT_PATH = "/v1/chat/completions"
+
+
+def openai_body(
+    model: str, prompt: str, think: bool, options: dict, *, stream: bool, json_mode: bool
+) -> dict:
+    """Chat-completions body for one prompt (``WIKI_LLM_API=openai``).
+
+    ``num_ctx`` has no equivalent here: the server owns its context size.
+    Thinking off is a top-level ``reasoning_effort: "none"``, the one form both
+    Ollama's ``/v1`` (which ignores ``chat_template_kwargs``) and llama-server
+    accept.
+    """
+    body: dict = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "stream": stream,
+    }
+    for key in ("temperature", "seed", "top_p"):
+        if key in options:
+            body[key] = options[key]
+    if "num_predict" in options:
+        body["max_tokens"] = options["num_predict"]
+    if json_mode:
+        body["response_format"] = {"type": "json_object"}
+    if not think:
+        body["reasoning_effort"] = "none"
+    return body
+
+
+def openai_message(payload) -> dict:
+    """Reshape a non-streamed chat-completions reply into Ollama's chat shape."""
+    try:
+        content = payload["choices"][0]["message"].get("content")
+    except (KeyError, IndexError, TypeError, AttributeError):
+        content = None
+    return {"message": {"content": content or ""}}
+
+
+def _sse_error(value) -> str:
+    message = value.get("message", value) if isinstance(value, dict) else value
+    message = scrub_credentials(strip_control_chars(str(message)))
+    return f"stream_error: {message[:200]}"
+
+
+def _read_sse_stream(resp: httpx.Response) -> tuple[str | None, str | None, str | None]:
+    """Assemble a streamed chat-completions (SSE) body.
+
+    Same contract as ``_read_stream``: ``(text, done_reason, failure)``, where
+    ``done_reason`` is the last ``finish_reason`` (``"length"`` when the output
+    budget ran out). An ``error`` event, an unparseable ``data:`` line, or a
+    stream that ends without a ``finish_reason`` is a failure.
+    """
+    parts: list[str] = []
+    done_reason: str | None = None
+    for line in resp.iter_lines():
+        line = line.strip()
+        if not line or line.startswith(":"):
+            continue
+        if line.startswith("error:"):
+            raw = line[len("error:"):].strip()
+            try:
+                return None, None, _sse_error(json.loads(raw))
+            except ValueError:
+                return None, None, _sse_error(raw)
+        if not line.startswith("data:"):
+            continue
+        data = line[len("data:"):].strip()
+        if data == "[DONE]":
+            break
+        try:
+            chunk = json.loads(data)
+        except ValueError:
+            return None, None, "stream_error: invalid chunk"
+        if not isinstance(chunk, dict):
+            return None, None, "stream_error: invalid chunk"
+        if chunk.get("error"):
+            return None, None, _sse_error(chunk["error"])
+        for choice in chunk.get("choices") or []:
+            delta = choice.get("delta") or {}
+            parts.append(delta.get("content") or "")
+            if choice.get("finish_reason"):
+                done_reason = choice["finish_reason"]
+    if done_reason is None:
+        return None, None, "stream_error: stream ended before done"
+    return "".join(parts), done_reason, None
+
+
 def _call_ollama_prompt_detailed(
     base: str, prompt: str
 ) -> tuple[dict | None, httpx.Response | None, str | None]:
@@ -190,6 +278,10 @@ def _call_ollama_prompt_untimed(
     last call's reason (``http_error: <status>``, ``stream_error: <msg>``,
     ``output_truncated`` or ``malformed_json``) when nothing parsed. Transport
     errors (timeouts included) propagate to the caller.
+
+    With ``WIKI_LLM_API=openai`` both attempts are the same streamed
+    ``/v1/chat/completions`` request. The second also absorbs a llama-server
+    shared-pool overflow, which fails every in-flight request at once.
     """
     model = config.extract_model()
     think = config.extract_think()
@@ -197,21 +289,31 @@ def _call_ollama_prompt_untimed(
     timeout = httpx.Timeout(connect=5, read=config.extract_timeout(), write=10, pool=5)
     last_resp: httpx.Response | None = None
     reason: str | None = None
-    requests = (
-        ("/api/generate", {"prompt": prompt}),
-        ("/api/chat", {"messages": [{"role": "user", "content": prompt}]}),
-    )
+    if config.llm_api() == "openai":
+        body = openai_body(model, prompt, think, options, stream=True, json_mode=True)
+        attempts = ((OPENAI_CHAT_PATH, body, _read_sse_stream),) * 2
+    else:
+        attempts = tuple(
+            (
+                path,
+                {
+                    "model": model,
+                    **body,
+                    "stream": True,
+                    "format": "json",
+                    "think": think,
+                    "options": options,
+                },
+                _read_stream,
+            )
+            for path, body in (
+                ("/api/generate", {"prompt": prompt}),
+                ("/api/chat", {"messages": [{"role": "user", "content": prompt}]}),
+            )
+        )
 
     with httpx.Client(timeout=timeout) as client:
-        for path, body in requests:
-            payload = {
-                "model": model,
-                **body,
-                "stream": True,
-                "format": "json",
-                "think": think,
-                "options": options,
-            }
+        for path, payload, read in attempts:
             with client.stream("POST", f"{base}{path}", json=payload) as resp:
                 last_resp = resp
                 if resp.status_code != 200:
@@ -220,7 +322,7 @@ def _call_ollama_prompt_untimed(
                         return None, resp, None
                     reason = f"http_error: {resp.status_code}"
                     continue
-                text, done_reason, failure = _read_stream(resp)
+                text, done_reason, failure = read(resp)
             if failure is not None:
                 reason = failure
                 continue
