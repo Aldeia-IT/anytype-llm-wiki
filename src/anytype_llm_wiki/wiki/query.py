@@ -35,7 +35,14 @@ from . import types_schema
 from . import bootstrap as _bootstrap
 from . import ingest as _ingest
 from .. import indexer
-from .extraction import _DETERMINISTIC_OPTS, _is_model_not_pulled, sanitize_name
+from .extraction import (
+    _DETERMINISTIC_OPTS,
+    OPENAI_CHAT_PATH,
+    _is_model_not_pulled,
+    openai_body,
+    openai_message,
+    sanitize_name,
+)
 from .ingest import _cmp_versions, _resolve_wiki_action_tag, _write_wikilog
 from .links import links_by_endpoint
 from .util import (
@@ -121,58 +128,40 @@ def _call_ollama_synthesis(base: str, prompt: str) -> str:
     httpx.Timeout, ``_synthesis_options``) but OMITS ``format: json`` and reads
     the RAW ``response`` / ``message.content`` prose (no JSON parse). Returns the
     prose answer, or a sentinel error string on a not-pulled model / unreachable
-    endpoint.
+    endpoint. With ``WIKI_LLM_API=openai`` both attempts are the same
+    ``/v1/chat/completions`` request, reshaped to the native reply.
     """
     model = config.extract_model()
     think = config.extract_think()
     options = _synthesis_options()
     # Finite timeout is the true anti-hang backstop; read reuses the 600s ceiling.
     timeout = httpx.Timeout(connect=5, read=config.extract_timeout(), write=10, pool=5)
+    if config.llm_api() == "openai":
+        body = openai_body(model, prompt, think, options, stream=False, json_mode=False)
+        attempts = ((OPENAI_CHAT_PATH, body, openai_message),) * 2
+    else:
+        native = {"model": model, "stream": False, "think": think, "options": options}
+        attempts = (
+            ("/api/generate", {**native, "prompt": prompt}, None),
+            ("/api/chat", {**native, "messages": [{"role": "user", "content": prompt}]}, None),
+        )
 
     started = time.monotonic()
     try:
         with httpx.Client(timeout=timeout) as client:
-            gen_resp = client.post(
-                f"{base}/api/generate",
-                json={
-                    "model": model,
-                    "prompt": prompt,
-                    "stream": False,
-                    "think": think,
-                    "options": options,
-                },
-            )
-            if _is_model_not_pulled(gen_resp):
-                return (
-                    f"{_CONFIG_ERROR_PREFIX} ollama_model_not_pulled: the synthesis "
-                    f"model '{model}' is not available — pull it first"
-                )
-            if gen_resp.status_code == 200:
-                text = _extract_prose(gen_resp.json())
-                if text:
-                    _maybe_log_slow_synthesis(started)
-                    return text
-
-            chat_resp = client.post(
-                f"{base}/api/chat",
-                json={
-                    "model": model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "stream": False,
-                    "think": think,
-                    "options": options,
-                },
-            )
-            if _is_model_not_pulled(chat_resp):
-                return (
-                    f"{_CONFIG_ERROR_PREFIX} ollama_model_not_pulled: the synthesis "
-                    f"model '{model}' is not available — pull it first"
-                )
-            if chat_resp.status_code == 200:
-                text = _extract_prose(chat_resp.json())
-                if text:
-                    _maybe_log_slow_synthesis(started)
-                    return text
+            for path, payload, reshape in attempts:
+                resp = client.post(f"{base}{path}", json=payload)
+                if _is_model_not_pulled(resp):
+                    return (
+                        f"{_CONFIG_ERROR_PREFIX} ollama_model_not_pulled: the synthesis "
+                        f"model '{model}' is not available — pull it first"
+                    )
+                if resp.status_code == 200:
+                    reply = resp.json()
+                    text = _extract_prose(reshape(reply) if reshape else reply)
+                    if text:
+                        _maybe_log_slow_synthesis(started)
+                        return text
     except httpx.HTTPError:
         return (
             f"{_API_ERROR_PREFIX} ollama_unavailable: synthesis model endpoint "
