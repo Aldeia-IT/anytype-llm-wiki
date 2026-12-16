@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `num_ctx` is not sent, because the server owns its context size.
   - Thinking off is sent as `reasoning_effort: "none"`.
   - The default stays `ollama`, and an unknown value raises.
+- **`WIKI_LLM_SLOT`.** With `WIKI_LLM_API=openai`, an integer here is sent as llama-server's
+  `id_slot`, so the wiki's calls stay off a slot reserved for another client. Unset sends nothing;
+  a non-integer raises.
 
 ## [0.10.0] - 2026-11-06
 

@@ -343,6 +343,22 @@ def llm_api() -> str:
     return raw
 
 
+def llm_slot() -> int | None:
+    """Resolve WIKI_LLM_SLOT — the llama-server slot (``id_slot``) for ``openai`` calls.
+
+    Unset or blank sends no ``id_slot``, and the server picks a slot. A server
+    shared with an interactive client can reserve a slot for it by pinning every
+    other caller elsewhere. A non-integer raises ``ValueError``.
+    """
+    raw = (os.environ.get("WIKI_LLM_SLOT") or "").strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        raise ValueError(f"WIKI_LLM_SLOT must be an integer, got {raw!r}") from None
+
+
 def log_level() -> str:
     """Resolve WIKI_LOG_LEVEL from the environment at call time."""
     return os.environ.get("WIKI_LOG_LEVEL", DEFAULT_WIKI_LOG_LEVEL)
