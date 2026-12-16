@@ -193,6 +193,9 @@ def openai_body(
         body["response_format"] = {"type": "json_object"}
     if not think:
         body["reasoning_effort"] = "none"
+    slot = config.llm_slot()
+    if slot is not None:
+        body["id_slot"] = slot
     return body
 
 

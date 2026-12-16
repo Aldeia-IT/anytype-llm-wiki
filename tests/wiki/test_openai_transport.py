@@ -52,6 +52,7 @@ def sent(route) -> list[dict]:
 def openai_api(monkeypatch):
     monkeypatch.setenv("WIKI_LLM_API", "openai")
     monkeypatch.delenv("WIKI_EXTRACT_THINK", raising=False)
+    monkeypatch.delenv("WIKI_LLM_SLOT", raising=False)
 
 
 class TestLlmApiConfig:
@@ -69,7 +70,35 @@ class TestLlmApiConfig:
             config.llm_api()
 
 
+class TestLlmSlotConfig:
+    def test_unset_means_no_pin(self, monkeypatch):
+        monkeypatch.delenv("WIKI_LLM_SLOT", raising=False)
+        assert config.llm_slot() is None
+
+    def test_blank_means_no_pin(self, monkeypatch):
+        monkeypatch.setenv("WIKI_LLM_SLOT", "  ")
+        assert config.llm_slot() is None
+
+    def test_integer_is_parsed(self, monkeypatch):
+        monkeypatch.setenv("WIKI_LLM_SLOT", " 3 ")
+        assert config.llm_slot() == 3
+
+    def test_non_integer_raises(self, monkeypatch):
+        monkeypatch.setenv("WIKI_LLM_SLOT", "three")
+        with pytest.raises(ValueError, match="WIKI_LLM_SLOT"):
+            config.llm_slot()
+
+
 class TestExtractionOverOpenAI:
+    @respx.mock
+    def test_slot_pin_is_sent_as_id_slot(self, openai_api, monkeypatch):
+        monkeypatch.setenv("WIKI_LLM_SLOT", "3")
+        route = respx.post(CHAT).mock(
+            return_value=httpx.Response(200, content=sse("{}"))
+        )
+        extraction._call_ollama_prompt_detailed(BASE, "page")
+        assert sent(route)[0]["id_slot"] == 3
+
     @respx.mock
     def test_streamed_json_is_parsed(self, openai_api):
         route = respx.post(CHAT).mock(
@@ -97,6 +126,7 @@ class TestExtractionOverOpenAI:
         assert (body["temperature"], body["seed"], body["top_p"]) == (0, 0, 1)
         for native_only in ("options", "format", "think", "num_ctx", "prompt"):
             assert native_only not in body
+        assert "id_slot" not in body
 
     @respx.mock
     def test_thinking_on_sends_no_reasoning_override(self, openai_api, monkeypatch):
@@ -210,6 +240,23 @@ class TestSynthesisOverOpenAI:
         assert "response_format" not in body
         assert body["reasoning_effort"] == "none"
         assert "options" not in body
+        assert "id_slot" not in body
+
+    @respx.mock
+    def test_slot_pin_is_sent_as_id_slot(self, openai_api, monkeypatch):
+        monkeypatch.setenv("WIKI_LLM_SLOT", "3")
+        route = respx.post(CHAT).mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {"index": 0, "message": {"role": "assistant", "content": "A."}}
+                    ]
+                },
+            )
+        )
+        query._call_ollama_synthesis(BASE, "question")
+        assert sent(route)[0]["id_slot"] == 3
 
     @respx.mock
     def test_empty_first_answer_is_retried(self, openai_api):
